@@ -3,28 +3,37 @@ import BrandHistory from '../models/BrandHistory.js';
 import Favorite from '../models/Favorite.js';
 import generateBrandNames, { normalizeKeywords } from '../utils/generateBrandNames.js';
 
-const isDatabaseReady = () => mongoose.connection.readyState === 1;
+const isDBReady = () => mongoose.connection.readyState === 1;
 
-const generateNames = async (request, response, next) => {
+export const generateNames = async (request, response, next) => {
   try {
-    const keywords = request.body?.keywords;
-    const normalizedKeywords = normalizeKeywords(keywords);
-    const suggestions = generateBrandNames(normalizedKeywords);
+    const input = request.body?.keywords;
+    const normalized = normalizeKeywords(input);
+    const result = await generateBrandNames(normalized);
+    const { names } = result;
+
+    const enrichedSuggestions = names.map((n) => ({
+      name: n.name,
+      nameLower: n.nameLower || n.name.toLowerCase(),
+      score: n.score,
+      domainAvailable: n.domainAvailable ?? null,
+      domains: n.domains || null,
+    }));
 
     let history = null;
 
-    if (isDatabaseReady()) {
+    if (isDBReady()) {
       history = await BrandHistory.create({
-        keywords: normalizedKeywords,
-        keywordString: normalizedKeywords.join(', '),
-        suggestions,
+        user: request.userId || null,
+        keywords: normalized,
+        keywordString: normalized.join(', '),
+        suggestions: enrichedSuggestions,
       });
     }
 
     response.status(201).json({
-      message: 'Brand names generated successfully',
-      keywords: normalizedKeywords,
-      suggestions,
+      keywords: normalized,
+      suggestions: enrichedSuggestions,
       historyId: history?._id || null,
     });
   } catch (error) {
@@ -32,97 +41,120 @@ const generateNames = async (request, response, next) => {
   }
 };
 
-const listHistory = async (_request, response, next) => {
+export const listHistory = async (request, response, next) => {
   try {
-    if (!isDatabaseReady()) {
+    if (!isDBReady()) {
       return response.status(503).json({ message: 'MongoDB is not connected' });
     }
 
-    const history = await BrandHistory.find().sort({ createdAt: -1 }).limit(50);
+    const filter = request.userId ? { user: request.userId } : {};
+    const history = await BrandHistory.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(50);
     response.json(history);
   } catch (error) {
     next(error);
   }
 };
 
-const deleteHistory = async (request, response, next) => {
+export const deleteHistory = async (request, response, next) => {
   try {
-    if (!isDatabaseReady()) {
+    if (!isDBReady()) {
       return response.status(503).json({ message: 'MongoDB is not connected' });
     }
 
-    const history = await BrandHistory.findByIdAndDelete(request.params.id);
+    const filter = { _id: request.params.id };
+    if (request.userId) filter.user = request.userId;
+
+    const history = await BrandHistory.findOneAndDelete(filter);
 
     if (!history) {
       return response.status(404).json({ message: 'History item not found' });
     }
 
-    response.json({ message: 'History item deleted successfully' });
+    response.json({ message: 'History item deleted' });
   } catch (error) {
     next(error);
   }
 };
 
-const listFavorites = async (_request, response, next) => {
+export const listFavorites = async (request, response, next) => {
   try {
-    if (!isDatabaseReady()) {
+    if (!isDBReady()) {
       return response.status(503).json({ message: 'MongoDB is not connected' });
     }
 
-    const favorites = await Favorite.find().sort({ createdAt: -1 });
+    const filter = request.userId ? { user: request.userId } : {};
+    const favorites = await Favorite.find(filter).sort({ createdAt: -1 });
     response.json(favorites);
   } catch (error) {
     next(error);
   }
 };
 
-const addFavorite = async (request, response, next) => {
+export const addFavorite = async (request, response, next) => {
   try {
-    if (!isDatabaseReady()) {
+    if (!isDBReady()) {
       return response.status(503).json({ message: 'MongoDB is not connected' });
     }
 
     const name = String(request.body?.name || '').trim();
-    const keywords = normalizeKeywords(request.body?.keywords || []);
-    const sourceHistoryId = request.body?.sourceHistoryId || null;
-
     if (!name) {
       return response.status(400).json({ message: 'A brand name is required' });
     }
+    if (name.length > 100) {
+      return response.status(400).json({ message: 'Brand name is too long' });
+    }
 
-    const existingFavorite = await Favorite.findOne({ name: new RegExp(`^${name}$`, 'i') });
-    if (existingFavorite) {
+    const nameLower = name.toLowerCase();
+    const keywords = Array.isArray(request.body?.keywords)
+      ? request.body.keywords
+      : String(request.body?.keywords || '').split(',').map((k) => k.trim()).filter(Boolean);
+
+    const sourceHistoryId = request.body?.sourceHistoryId || null;
+
+    const filter = { nameLower };
+    if (request.userId) filter.user = request.userId;
+
+    const existing = await Favorite.findOne(filter);
+    if (existing) {
       return response.status(409).json({ message: 'This brand name is already saved' });
     }
 
     const favorite = await Favorite.create({
+      user: request.userId || null,
       name,
+      nameLower,
       keywords,
       sourceHistoryId,
     });
 
     response.status(201).json(favorite);
   } catch (error) {
+    if (error.code === 11000) {
+      return response.status(409).json({ message: 'This brand name is already saved' });
+    }
     next(error);
   }
 };
 
-const deleteFavorite = async (request, response, next) => {
+export const deleteFavorite = async (request, response, next) => {
   try {
-    if (!isDatabaseReady()) {
+    if (!isDBReady()) {
       return response.status(503).json({ message: 'MongoDB is not connected' });
     }
 
-    const favorite = await Favorite.findByIdAndDelete(request.params.id);
+    const filter = { _id: request.params.id };
+    if (request.userId) filter.user = request.userId;
+
+    const favorite = await Favorite.findOneAndDelete(filter);
 
     if (!favorite) {
       return response.status(404).json({ message: 'Favorite not found' });
     }
 
-    response.json({ message: 'Favorite removed successfully' });
+    response.json({ message: 'Favorite removed' });
   } catch (error) {
     next(error);
   }
 };
-
-export { addFavorite, deleteFavorite, deleteHistory, generateNames, listFavorites, listHistory };

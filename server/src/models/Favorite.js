@@ -2,24 +2,24 @@ import mongoose from 'mongoose';
 
 const favoriteSchema = new mongoose.Schema(
   {
-    name: {
-      type: String,
-      required: true,
-      trim: true,
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
-    keywords: {
-      type: [String],
-      default: [],
-    },
+    name: { type: String, required: true, trim: true },
+    nameLower: { type: String, default: '' },
+    keywords: { type: [String], default: [] },
     sourceHistoryId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'BrandHistory',
       default: null,
     },
   },
-  {
-    timestamps: true,
-  }
+  { timestamps: true }
 );
+
+favoriteSchema.index({ user: 1, nameLower: 1 }, { unique: true });
+favoriteSchema.index({ user: 1, createdAt: -1 });
 
 export default mongoose.model('Favorite', favoriteSchema);
